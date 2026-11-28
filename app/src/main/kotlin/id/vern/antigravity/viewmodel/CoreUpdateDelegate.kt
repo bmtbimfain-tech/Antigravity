@@ -95,9 +95,21 @@ object CoreUpdateDelegate {
     ) {
         val latestVer = state.latestVersion ?: return
         val url = state.downloadUrl ?: return
+        val freshInfo = runCatching { CoreUpdateManager.checkForUpdate(context) }.getOrNull()
+        val resolvedSha512 = when {
+            freshInfo != null && freshInfo.version == latestVer && freshInfo.url == url -> freshInfo.sha512
+            freshInfo != null && freshInfo.sha512.isNotBlank() -> freshInfo.sha512
+            else -> ""
+        }
+        val resolvedUrl = if (freshInfo != null && freshInfo.version == latestVer && freshInfo.url.isNotBlank()) {
+            freshInfo.url
+        } else {
+            url
+        }
         val updateInfo = CoreUpdateInfo(
             version = latestVer,
-            url = url,
+            url = resolvedUrl,
+            sha512 = resolvedSha512,
             currentVersion = state.currentVersion,
             isUpdateAvailable = true
         )
