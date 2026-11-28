@@ -253,8 +253,25 @@ fun ChatBubble(
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { isExpanded = true }
                             )
+                        } else if (isPinnedExecuting && isLongPrompt && isExpanded) {
+                            val expandedScrollState = rememberScrollState()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(expandedScrollState)
+                            ) {
+                                MarkdownText(
+                                    markdown = message.content,
+                                    textColor = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    selectable = false
+                                )
+                            }
                         } else {
                             MarkdownText(
                                 markdown = message.content,
