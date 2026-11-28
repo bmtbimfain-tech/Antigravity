@@ -1795,7 +1795,7 @@ class AntigravityViewModel : ViewModel() {
 
                     val rawCliId = selectedModelCliId.value?.trim().orEmpty()
                     val cliId = AgyModelsService.cleanModelId(rawCliId)
-                    val priorCliSession = convIdToCliSessionId[convId]
+                    var priorCliSession = convIdToCliSessionId[convId]
 
                     addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${cliId.ifEmpty { "default" }}'")
                     TerminalSessionManager.ensureAgyLiveSession(autoSwitch = false)
@@ -1822,7 +1822,11 @@ class AntigravityViewModel : ViewModel() {
                     val authUrlRegex = "(https://accounts\\.google\\.com/o/oauth2/auth\\S+)".toRegex()
 
                     val attemptedAccountIds = mutableSetOf<String>()
-                    AccountManager.getActiveAccount(context)?.id?.let { attemptedAccountIds.add(it.lowercase()) }
+                    AccountManager.getActiveAccount(context)?.let {
+                        attemptedAccountIds.add(it.id.lowercase())
+                        attemptedAccountIds.add(it.email.lowercase())
+                    }
+                    OAuthManager.getUserEmail(context)?.let { attemptedAccountIds.add(it.lowercase()) }
                     val rawTurnLogSb = StringBuilder()
 
                     var currentTurn = 0
@@ -2384,24 +2388,37 @@ class AntigravityViewModel : ViewModel() {
                         val liveTranscriptSteps = intermediateParsed.steps
                         val hasExecutedSteps = !liveTranscriptSteps.isNullOrEmpty()
 
-                        val combinedTurnDiag = outputStr + "\n" + rawTurnLogSb.toString()
-                        val hasQuotaSignal = !authRequired && (
+                        val combinedTurnDiag = listOf(
+                            outputStr,
+                            rawTurnLogSb.toString(),
+                            transcriptResponse.orEmpty()
+                        ).joinToString("\n")
+                        val hasExplicitQuotaMsg = !authRequired && (
+                            combinedTurnDiag.contains("individual quota reached", ignoreCase = true) ||
+                            combinedTurnDiag.contains("quota reached", ignoreCase = true) ||
+                            combinedTurnDiag.contains("upgrade your subscription to increase your limits", ignoreCase = true) ||
                             combinedTurnDiag.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
                             combinedTurnDiag.contains("quota exceeded", ignoreCase = true) ||
                             combinedTurnDiag.contains("exceeded your current quota", ignoreCase = true) ||
+                            combinedTurnDiag.contains("exhausted your capacity", ignoreCase = true)
+                        )
+                        val hasRateLimitSignal = !authRequired && (
                             combinedTurnDiag.contains("rate limit exceeded", ignoreCase = true) ||
                             combinedTurnDiag.contains("too many requests", ignoreCase = true) ||
                             Regex("""\b429\b""").containsMatchIn(combinedTurnDiag)
                         )
-                        val isQuotaExhausted = hasQuotaSignal &&
-                            (exitCode != 0 || (transcriptResponse.isNullOrBlank() && !hasExecutedSteps))
+                        val isQuotaExhausted = hasExplicitQuotaMsg ||
+                            (hasRateLimitSignal && (exitCode != 0 || outputStr.trim().length < 400))
 
                         if (isQuotaExhausted) {
                             val nextAccount = AccountManager.getAccounts(context).firstOrNull {
-                                it.id.lowercase() !in attemptedAccountIds && it.tokenJson.isNotBlank()
+                                it.id.lowercase() !in attemptedAccountIds &&
+                                    it.email.lowercase() !in attemptedAccountIds &&
+                                    it.tokenJson.isNotBlank()
                             }
                             if (nextAccount != null) {
                                 attemptedAccountIds.add(nextAccount.id.lowercase())
+                                attemptedAccountIds.add(nextAccount.email.lowercase())
                                 addLog("Account", "Quota exhausted on active account. Auto-switching to ${nextAccount.email}...")
                                 TerminalSessionManager.appendAgyLine("[AGY] Quota exhausted. Auto-switching account to ${nextAccount.email}...")
                                 mutableActiveWorkingStatus.value = "Kuota habis, beralih ke ${nextAccount.email}..."
@@ -2436,6 +2453,8 @@ class AntigravityViewModel : ViewModel() {
                                     outputSb.clear()
                                     rawTurnLogSb.clear()
                                     activeCliConvId = null
+                                    priorCliSession = null
+                                    convIdToCliSessionId.remove(convId)
                                     currentTurn = 0
                                     autoContinue = true
                                     mutableActiveWorkingStatus.value = "Working (${nextAccount.email})"
