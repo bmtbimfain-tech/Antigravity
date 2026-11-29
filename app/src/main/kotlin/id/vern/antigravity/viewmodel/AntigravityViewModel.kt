@@ -655,6 +655,15 @@ class AntigravityViewModel : ViewModel() {
 
     fun switchAccount(context: Context, accountId: String) =
         authDelegate.switchAccount(context, accountId, viewModelScope) {
+            runCatching {
+                val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val cj = org.json.JSONObject(p.getString("account_quota_cooldowns_json", "{}") ?: "{}")
+                val key = accountId.lowercase()
+                if (cj.has(key)) {
+                    cj.remove(key)
+                    p.edit().putString("account_quota_cooldowns_json", cj.toString()).apply()
+                }
+            }
             mutableUserQuotaSummary.value = null
             mutableCodeAssistTier.value = null
             mutableCliModels.value = emptyList()
@@ -1827,7 +1836,7 @@ class AntigravityViewModel : ViewModel() {
                         attemptedAccountIds.add(it.email.lowercase())
                     }
                     OAuthManager.getUserEmail(context)?.let { attemptedAccountIds.add(it.lowercase()) }
-                    val rawTurnLogSb = StringBuilder()
+                    val stderrTurnLogSb = StringBuilder()
 
                     var currentTurn = 0
                     val maxAutoTurns = 8
@@ -1838,7 +1847,7 @@ class AntigravityViewModel : ViewModel() {
                     while (autoContinue && currentTurn < maxAutoTurns && coroutineContext.isActive) {
                         currentTurn++
                         outputSb.clear()
-                        rawTurnLogSb.clear()
+                        stderrTurnLogSb.clear()
 
                         val args = mutableListOf<String>()
                         val currentSec = securityPreset.value.lowercase()
@@ -1892,8 +1901,10 @@ class AntigravityViewModel : ViewModel() {
                             addLog("Agent", "Autonomous turn $currentTurn started...")
                         }
 
-                        val onAgyLine: (String, Boolean) -> Unit = { line, _ ->
-                        rawTurnLogSb.append(line).append('\n')
+                        val onAgyLine: (String, Boolean) -> Unit = { line, isErr ->
+                        if (isErr) {
+                            stderrTurnLogSb.append(line).append('\n')
+                        }
                         val trimmed = line.trim()
                         val match = authUrlRegex.find(trimmed)
                         if (match != null) {
@@ -2388,33 +2399,67 @@ class AntigravityViewModel : ViewModel() {
                         val liveTranscriptSteps = intermediateParsed.steps
                         val hasExecutedSteps = !liveTranscriptSteps.isNullOrEmpty()
 
-                        val combinedTurnDiag = listOf(
-                            outputStr,
-                            rawTurnLogSb.toString(),
-                            transcriptResponse.orEmpty()
-                        ).joinToString("\n")
-                        val hasExplicitQuotaMsg = !authRequired && (
-                            combinedTurnDiag.contains("individual quota reached", ignoreCase = true) ||
-                            combinedTurnDiag.contains("quota reached", ignoreCase = true) ||
-                            combinedTurnDiag.contains("upgrade your subscription to increase your limits", ignoreCase = true) ||
-                            combinedTurnDiag.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                            combinedTurnDiag.contains("quota exceeded", ignoreCase = true) ||
-                            combinedTurnDiag.contains("exceeded your current quota", ignoreCase = true) ||
-                            combinedTurnDiag.contains("exhausted your capacity", ignoreCase = true)
+                        val tailOutput = outputStr.trim().takeLast(500)
+                        val tailTranscript = transcriptResponse.orEmpty().trim().takeLast(500)
+                        val stderrDiag = stderrTurnLogSb.toString().trim()
+                        val serverTailDiag = listOf(tailOutput, tailTranscript, stderrDiag).joinToString("\n")
+
+                        val hasExplicitServerBanner = !authRequired && (
+                            serverTailDiag.contains("verification required", ignoreCase = true) ||
+                            serverTailDiag.contains("individual quota reached", ignoreCase = true) ||
+                            serverTailDiag.contains("please upgrade your subscription to increase your limits", ignoreCase = true)
                         )
-                        val hasRateLimitSignal = !authRequired && (
-                            combinedTurnDiag.contains("rate limit exceeded", ignoreCase = true) ||
-                            combinedTurnDiag.contains("too many requests", ignoreCase = true) ||
-                            Regex("""\b429\b""").containsMatchIn(combinedTurnDiag)
+                        val hasStderrQuotaError = !authRequired && stderrDiag.isNotEmpty() && (
+                            stderrDiag.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                            stderrDiag.contains("quota exceeded", ignoreCase = true) ||
+                            stderrDiag.contains("exceeded your current quota", ignoreCase = true) ||
+                            stderrDiag.contains("rate limit exceeded", ignoreCase = true) ||
+                            stderrDiag.contains("too many requests", ignoreCase = true) ||
+                            Regex("""\b429\b""").containsMatchIn(stderrDiag)
                         )
-                        val isQuotaExhausted = hasExplicitQuotaMsg ||
-                            (hasRateLimitSignal && (exitCode != 0 || outputStr.trim().length < 400))
+                        val isQuotaExhausted = hasExplicitServerBanner ||
+                            (hasStderrQuotaError && (exitCode != 0 || (tailOutput.isEmpty() && tailTranscript.isEmpty())))
+
+                        val quotaPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        val nowMs = System.currentTimeMillis()
+                        val cooldownJson = runCatching {
+                            org.json.JSONObject(quotaPrefs.getString("account_quota_cooldowns_json", "{}") ?: "{}")
+                        }.getOrDefault(org.json.JSONObject())
+                        val currentActiveEmail = (AccountManager.getActiveAccount(context)?.email
+                            ?: OAuthManager.getUserEmail(context)).orEmpty().lowercase()
+
+                        if (!isQuotaExhausted && currentActiveEmail.isNotBlank() && cooldownJson.has(currentActiveEmail)) {
+                            cooldownJson.remove(currentActiveEmail)
+                            quotaPrefs.edit().putString("account_quota_cooldowns_json", cooldownJson.toString()).apply()
+                        }
 
                         if (isQuotaExhausted) {
-                            val nextAccount = AccountManager.getAccounts(context).firstOrNull {
-                                it.id.lowercase() !in attemptedAccountIds &&
-                                    it.email.lowercase() !in attemptedAccountIds &&
-                                    it.tokenJson.isNotBlank()
+                            val resetMatch = Regex(
+                                """Resets in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?""",
+                                RegexOption.IGNORE_CASE
+                            ).find(serverTailDiag)
+                            val cooldownMs = if (resetMatch != null) {
+                                val h = resetMatch.groupValues[1].toLongOrNull() ?: 0L
+                                val m = resetMatch.groupValues[2].toLongOrNull() ?: 0L
+                                val s = resetMatch.groupValues[3].toLongOrNull() ?: 0L
+                                ((h * 3600L + m * 60L + s) * 1000L).coerceAtLeast(15 * 60 * 1000L)
+                            } else {
+                                30 * 60 * 1000L
+                            }
+                            if (currentActiveEmail.isNotBlank()) {
+                                cooldownJson.put(currentActiveEmail, nowMs + cooldownMs)
+                                quotaPrefs.edit().putString("account_quota_cooldowns_json", cooldownJson.toString()).apply()
+                            }
+
+                            val nextAccount = AccountManager.getAccounts(context).firstOrNull { acc ->
+                                val idKey = acc.id.lowercase()
+                                val emailKey = acc.email.lowercase()
+                                val isCoolingDown = cooldownJson.optLong(emailKey, 0L) > nowMs ||
+                                    cooldownJson.optLong(idKey, 0L) > nowMs
+                                idKey !in attemptedAccountIds &&
+                                    emailKey !in attemptedAccountIds &&
+                                    !isCoolingDown &&
+                                    acc.tokenJson.isNotBlank()
                             }
                             if (nextAccount != null) {
                                 attemptedAccountIds.add(nextAccount.id.lowercase())
@@ -2426,8 +2471,7 @@ class AntigravityViewModel : ViewModel() {
                                 val switched = AccountManager.switchAccount(context, nextAccount.id)
                                 if (switched) {
                                     AgyModelsService.invalidateCache()
-                                    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                                    prefs.edit()
+                                    quotaPrefs.edit()
                                         .remove(KEY_CLI_MODELS_FETCHED_AT)
                                         .remove(KEY_CLI_MODELS_JSON)
                                         .remove(KEY_SELECTED_MODEL_CLI_ID)
@@ -2451,7 +2495,7 @@ class AntigravityViewModel : ViewModel() {
                                     }
 
                                     outputSb.clear()
-                                    rawTurnLogSb.clear()
+                                    stderrTurnLogSb.clear()
                                     activeCliConvId = null
                                     priorCliSession = null
                                     convIdToCliSessionId.remove(convId)
@@ -2468,7 +2512,7 @@ class AntigravityViewModel : ViewModel() {
                                     continue
                                 }
                             } else {
-                                addLog("Account", "All configured Google accounts (${attemptedAccountIds.size}) exhausted quota.", isError = true)
+                                addLog("Account", "No healthy backup Google account available (all other accounts exhausted or in cooldown).", isError = true)
                             }
                         }
 
