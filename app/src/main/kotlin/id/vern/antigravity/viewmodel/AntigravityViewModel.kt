@@ -541,20 +541,32 @@ class AntigravityViewModel : ViewModel() {
     private val mutableShowModelSelector = MutableStateFlow(false)
     val showModelSelector: StateFlow<Boolean> = mutableShowModelSelector.asStateFlow()
 
+    @Volatile
+    private var initialPreferencesLoaded = false
+
     fun loadPreferences(context: Context) {
+        val appContext = context.applicationContext ?: context
         settingsPreferencesDelegate.loadPreferences(
-            context = context,
+            context = appContext,
             onCliModelsDecoded = { mutableCliModels.value = it },
             onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
         )
-        refreshAuthState(context)
-        refreshPermissions(context)
-        refreshRules(context)
-        refreshSkills(context)
-        refreshPlugins(context)
-        refreshMcpServers(context)
-        loadProjects(context)
-        loadConversationHistory(context)
+        if (initialPreferencesLoaded) return
+        initialPreferencesLoaded = true
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshAuthState(appContext)
+            refreshPermissions(appContext)
+            refreshRules(appContext)
+            refreshSkills(appContext)
+            refreshPlugins(appContext)
+            refreshMcpServers(appContext)
+            loadProjects(appContext)
+            conversationManagerDelegate.loadConversationHistory(
+                context = appContext,
+                onWorkspaceChange = { setWorkspacePath(appContext, it) },
+                onMessagesLoaded = { mutableChatMessages.value = it }
+            )
+        }
     }
 
     fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) =
@@ -800,12 +812,16 @@ class AntigravityViewModel : ViewModel() {
         conversationManagerDelegate.saveMessagesForConversation(context, conversationId, messages, viewModelScope)
     fun loadMessagesForConversation(context: Context, conversationId: String): List<ChatMessage> =
         conversationManagerDelegate.loadMessagesForConversation(context, conversationId)
-    fun loadConversationHistory(context: Context) =
-        conversationManagerDelegate.loadConversationHistory(
-            context = context,
-            onWorkspaceChange = { setWorkspacePath(context, it) },
-            onMessagesLoaded = { mutableChatMessages.value = it }
-        )
+    fun loadConversationHistory(context: Context) {
+        val appContext = context.applicationContext ?: context
+        viewModelScope.launch(Dispatchers.IO) {
+            conversationManagerDelegate.loadConversationHistory(
+                context = appContext,
+                onWorkspaceChange = { setWorkspacePath(appContext, it) },
+                onMessagesLoaded = { mutableChatMessages.value = it }
+            )
+        }
+    }
     fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) =
         conversationManagerDelegate.startNewConversation(
             context = context,
@@ -818,16 +834,21 @@ class AntigravityViewModel : ViewModel() {
                 mutableAttachedFiles.value = emptyList()
             }
         )
-    fun loadConversation(context: Context, summary: ConversationSummary) =
-        conversationManagerDelegate.loadConversation(
-            context = context,
-            summary = summary,
-            currentMessages = mutableChatMessages.value,
-            scope = viewModelScope,
-            onWorkspaceChange = { setWorkspacePath(context, it) },
-            onMessagesLoaded = { mutableChatMessages.value = it },
-            onLog = ::addLog
-        )
+    fun loadConversation(context: Context, summary: ConversationSummary) {
+        val appContext = context.applicationContext ?: context
+        val snapshotMessages = mutableChatMessages.value
+        viewModelScope.launch(Dispatchers.IO) {
+            conversationManagerDelegate.loadConversation(
+                context = appContext,
+                summary = summary,
+                currentMessages = snapshotMessages,
+                scope = viewModelScope,
+                onWorkspaceChange = { setWorkspacePath(appContext, it) },
+                onMessagesLoaded = { mutableChatMessages.value = it },
+                onLog = ::addLog
+            )
+        }
+    }
     fun loadConversation(summary: ConversationSummary) =
         conversationManagerDelegate.loadConversation(
             summary = summary,
@@ -1043,11 +1064,12 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun bootEngine(context: Context, onReady: () -> Unit) {
-        viewModelScope.launch {
+        val appContext = context.applicationContext ?: context
+        viewModelScope.launch(Dispatchers.IO) {
             mutableIsBooting.value = true
             mutableBootError.value = null
             mutableSetupProgress.value = 0.05f
-            loadPreferences(context)
+            loadPreferences(appContext)
 
             mutableBootStatusText.value = "Checking Linux userspace bootstrap..."
             addLog("Boot", "Checking Linux userspace installation...")
@@ -1074,12 +1096,14 @@ class AntigravityViewModel : ViewModel() {
             addLog("Boot", "Launching CoreServerService (port 45158 & 45161)...")
             startCoreService(context)
 
-            delay(1000)
+            delay(400)
             mutableSetupProgress.value = 1.0f
             mutableBootStatusText.value = "Antigravity ready"
             addLog("Boot", "Antigravity ready")
             mutableIsBooting.value = false
-            onReady()
+            withContext(Dispatchers.Main) {
+                onReady()
+            }
         }
     }
 

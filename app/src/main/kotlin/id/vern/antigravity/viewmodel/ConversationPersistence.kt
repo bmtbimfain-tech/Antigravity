@@ -144,7 +144,7 @@ object ConversationPersistence {
             val file = File(File(context.filesDir, "conversations"), "$conversationId.json")
             if (!file.exists()) {
                 val transcriptMessages = TranscriptTurnParser.parseTranscriptToMessages(context, conversationId)
-                if (transcriptMessages.isNotEmpty()) return transcriptMessages
+                if (transcriptMessages.isNotEmpty()) return compactMessagesForUi(transcriptMessages)
                 return emptyList()
             }
             val text = file.readText()
@@ -221,10 +221,40 @@ object ConversationPersistence {
                     )
                 )
             }
-            return result
+            return compactMessagesForUi(result)
         } catch (e: Exception) {
             Log.w("ConversationPersistence", "Failed loading messages for conversation $conversationId: ${e.message}")
             return emptyList()
+        }
+    }
+
+    private fun compactMessagesForUi(messages: List<ChatMessage>): List<ChatMessage> {
+        if (messages.isEmpty()) return messages
+        val recentSlice = if (messages.size > 80) messages.takeLast(80) else messages
+        val keepFullFromIndex = (recentSlice.size - 8).coerceAtLeast(0)
+        return recentSlice.mapIndexed { idx, msg ->
+            if (idx >= keepFullFromIndex) {
+                msg
+            } else {
+                val trimmedOutput = msg.commandOutput?.let {
+                    if (it.length > 3000) it.take(3000) + "\n... [truncated]" else it
+                }
+                val trimmedSteps = if (msg.steps.isEmpty()) {
+                    msg.steps
+                } else {
+                    msg.steps.map { step ->
+                        step.copy(
+                            detail = step.detail?.let { if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it },
+                            lines = step.lines?.let { if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it },
+                            diff = step.diff?.let { if (it.length > 2500) it.take(2500) + "\n... [truncated]" else it }
+                        )
+                    }
+                }
+                msg.copy(
+                    commandOutput = trimmedOutput,
+                    steps = trimmedSteps
+                )
+            }
         }
     }
 
