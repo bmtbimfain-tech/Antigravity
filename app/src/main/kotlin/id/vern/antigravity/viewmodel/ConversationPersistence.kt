@@ -230,27 +230,39 @@ object ConversationPersistence {
 
     private fun compactMessagesForUi(messages: List<ChatMessage>): List<ChatMessage> {
         if (messages.isEmpty()) return messages
-        val recentSlice = if (messages.size > 80) messages.takeLast(80) else messages
-        val keepFullFromIndex = (recentSlice.size - 8).coerceAtLeast(0)
+        val recentSlice = if (messages.size > 40) messages.takeLast(40) else messages
+        val keepFullFromIndex = (recentSlice.size - 4).coerceAtLeast(0)
         return recentSlice.mapIndexed { idx, msg ->
-            if (idx >= keepFullFromIndex) {
+            val maxContentLen = if (idx >= keepFullFromIndex) 16_000 else 4_000
+            val maxThinkingLen = if (idx >= keepFullFromIndex) 6_000 else 1_500
+            val safeContent = if (msg.content.length > maxContentLen) {
+                msg.content.take(maxContentLen) + "\n... [truncated]"
+            } else {
+                msg.content
+            }
+            val safeThinking = msg.thinking?.let {
+                if (it.length > maxThinkingLen) it.take(maxThinkingLen) + "\n... [truncated]" else it
+            }
+            if (idx >= keepFullFromIndex && safeContent === msg.content && safeThinking === msg.thinking) {
                 msg
             } else {
                 val trimmedOutput = msg.commandOutput?.let {
-                    if (it.length > 3000) it.take(3000) + "\n... [truncated]" else it
+                    if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it
                 }
                 val trimmedSteps = if (msg.steps.isEmpty()) {
                     msg.steps
                 } else {
                     msg.steps.map { step ->
                         step.copy(
-                            detail = step.detail?.let { if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it },
-                            lines = step.lines?.let { if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it },
-                            diff = step.diff?.let { if (it.length > 2500) it.take(2500) + "\n... [truncated]" else it }
+                            detail = step.detail?.let { if (it.length > 1500) it.take(1500) + "\n... [truncated]" else it },
+                            lines = step.lines?.let { if (it.length > 1500) it.take(1500) + "\n... [truncated]" else it },
+                            diff = step.diff?.let { if (it.length > 2000) it.take(2000) + "\n... [truncated]" else it }
                         )
                     }
                 }
                 msg.copy(
+                    content = safeContent,
+                    thinking = safeThinking,
                     commandOutput = trimmedOutput,
                     steps = trimmedSteps
                 )

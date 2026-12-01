@@ -169,6 +169,9 @@ fun parseInlineMarkdown(
     codeBgColor: Color = Color(0x2B888888),
     codeTextColor: Color = Color.Unspecified
 ): AnnotatedString {
+    if (text.length > 4000) {
+        return AnnotatedString(text.take(4000) + "…")
+    }
     return buildAnnotatedString {
         var cursor = 0
         val matches = INLINE_TOKEN_REGEX.findAll(text)

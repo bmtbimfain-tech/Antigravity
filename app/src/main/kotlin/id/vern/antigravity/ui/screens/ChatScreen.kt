@@ -256,6 +256,7 @@ fun ChatScreen(
     }
 
     LaunchedEffect(Unit) {
+        delay(1200)
         viewModel.refreshCliSlashCommands(context)
         viewModel.checkForCoreEngineUpdate(context)
         viewModel.checkForOtaUpdates(context)

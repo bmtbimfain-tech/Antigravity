@@ -12,6 +12,7 @@ import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.AgyModelsService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -212,20 +213,24 @@ class AuthDelegate {
         onCheckUpdates: (Context) -> Unit,
         onAccountChangeDetected: (String) -> Unit
     ) {
-        onCheckUpdates(context)
-        OAuthManager.checkAndImportExistingToken(context)
-        val email = OAuthManager.getUserEmail(context)
-        if (email != null && email != mutableUserEmail.value) {
-            mutableUserEmail.value = email
-            onAccountChangeDetected(email)
-        } else if (email != null) {
-            if (mutableUserPicture.value.isNullOrBlank()) {
-                val pic = OAuthManager.getUserPicture(context)
-                if (!pic.isNullOrBlank()) {
-                    mutableUserPicture.value = pic
-                } else {
-                    scope.launch {
-                        val userInfo = OAuthManager.fetchUserInfo(context)
+        val appContext = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            onCheckUpdates(appContext)
+            OAuthManager.checkAndImportExistingToken(appContext)
+            val email = OAuthManager.getUserEmail(appContext)
+            val previousEmail = mutableUserEmail.value
+            if (email != null && email != previousEmail) {
+                mutableUserEmail.value = email
+                if (previousEmail != null) {
+                    onAccountChangeDetected(email)
+                }
+            } else if (email != null) {
+                if (mutableUserPicture.value.isNullOrBlank()) {
+                    val pic = OAuthManager.getUserPicture(appContext)
+                    if (!pic.isNullOrBlank()) {
+                        mutableUserPicture.value = pic
+                    } else {
+                        val userInfo = OAuthManager.fetchUserInfo(appContext)
                         if (!userInfo?.picture.isNullOrBlank()) {
                             mutableUserPicture.value = userInfo?.picture
                         }
