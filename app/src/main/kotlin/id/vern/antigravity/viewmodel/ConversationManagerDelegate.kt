@@ -51,28 +51,33 @@ class ConversationManagerDelegate {
     fun loadConversationHistory(
         context: Context,
         onWorkspaceChange: (String) -> Unit,
-        onMessagesLoaded: (List<ChatMessage>) -> Unit
+        onMessagesLoaded: (List<ChatMessage>) -> Unit,
+        restoreLastActive: Boolean = false
     ) {
         val list = ConversationPersistence.loadConversationHistory(context)
         mutableConversationHistory.value = list
 
-        val lastActiveId = ConversationPersistence.getLastActiveConversationId(context)
-        val activeSummary = list.firstOrNull { it.id == lastActiveId } ?: list.firstOrNull()
-        if (activeSummary != null) {
-            mutableActiveConversationId.value = activeSummary.id
-            mutableConversationTitle.value = activeSummary.title
-            mutableIsConversationPinned.value = activeSummary.isPinned
-            if (!activeSummary.projectPath.isNullOrBlank()) {
-                onWorkspaceChange(activeSummary.projectPath)
+        if (restoreLastActive) {
+            val lastActiveId = ConversationPersistence.getLastActiveConversationId(context)
+            val activeSummary = list.firstOrNull { it.id == lastActiveId } ?: list.firstOrNull()
+            if (activeSummary != null) {
+                mutableActiveConversationId.value = activeSummary.id
+                mutableConversationTitle.value = activeSummary.title
+                mutableIsConversationPinned.value = activeSummary.isPinned
+                if (!activeSummary.projectPath.isNullOrBlank()) {
+                    onWorkspaceChange(activeSummary.projectPath)
+                }
+                onMessagesLoaded(loadMessagesForConversation(context, activeSummary.id))
+                saveLastActiveConversationId(context, activeSummary.id)
+                return
             }
-            onMessagesLoaded(loadMessagesForConversation(context, activeSummary.id))
-            saveLastActiveConversationId(context, activeSummary.id)
-        } else {
-            mutableActiveConversationId.value = null
-            mutableConversationTitle.value = "New Conversation"
-            mutableIsConversationPinned.value = false
-            onMessagesLoaded(emptyList())
         }
+
+        mutableActiveConversationId.value = null
+        mutableConversationTitle.value = "New Conversation"
+        mutableIsConversationPinned.value = false
+        onMessagesLoaded(emptyList())
+        saveLastActiveConversationId(context, null)
     }
 
     fun startNewConversation(

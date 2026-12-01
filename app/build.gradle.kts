@@ -25,8 +25,8 @@ android {
         applicationId = "id.vern.antigravity.hardened"
         minSdk = 26
         targetSdk = 28
-        versionCode = 27
-        versionName = "1.0.26"
+        versionCode = 28
+        versionName = "1.0.27"
 
         vectorDrawables {
             useSupportLibrary = true
